@@ -104,7 +104,7 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
 
   // Validações em tempo real de Usuário e Senha
   const validarUsername = (user) => {
-    const tamanho = user.length >= 8 && user.length <= 16;
+    const tamanho = user.length >= 12 && user.length <= 50;
     const temMaiuscula = /[A-Z]/.test(user);
     const temMinuscula = /[a-z]/.test(user);
     const temNumero = /\d/.test(user);
@@ -122,7 +122,7 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
   };
 
   const validarSenha = (pass) => {
-    const tamanho = pass.length >= 6 && pass.length <= 12;
+    const tamanho = pass.length >= 8 && pass.length <= 50;
     const temMaiuscula = /[A-Z]/.test(pass);
     const temMinuscula = /[a-z]/.test(pass);
     const temNumero = /\d/.test(pass);
@@ -447,11 +447,11 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
                   value={nomeUsuario}
                   onChange={(e) => setNomeUsuario(e.target.value)}
                   className="w-full px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-sm"
-                  placeholder="Ex: JoaoSilva123"
+                  placeholder="Ex: JoaoSilva123@"
                   required
                 />
                 <ul className="text-[11px] space-y-0.5 pt-1">
-                  <li className={statusUser.tamanho ? 'text-emerald-600' : 'text-red-500'}>• 8 a 16 caracteres</li>
+                  <li className={statusUser.tamanho ? 'text-emerald-600' : 'text-red-500'}>• Ao menos 12 caracteres</li>
                   <li className={statusUser.temMaiuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra maiúscula</li>
                   <li className={statusUser.temMinuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra minúscula</li>
                   <li className={statusUser.temNumero ? 'text-emerald-600' : 'text-red-500'}>• Ao menos um número</li>
@@ -483,7 +483,7 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
                   </button>
                 </div>
                 <ul className="text-[11px] space-y-0.5 pt-1">
-                  <li className={statusPass.tamanho ? 'text-emerald-600' : 'text-red-500'}>• 6 a 12 caracteres</li>
+                  <li className={statusPass.tamanho ? 'text-emerald-600' : 'text-red-500'}>• Ao menos 8 caracteres</li>
                   <li className={statusPass.temMaiuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra maiúscula</li>
                   <li className={statusPass.temMinuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra minúscula</li>
                   <li className={statusPass.temNumero ? 'text-emerald-600' : 'text-red-500'}>• Ao menos um número</li>
@@ -740,7 +740,7 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
                 </button>
               </div>
               <ul className="text-[11px] space-y-0.5 pt-1">
-                <li className={statusPass.tamanho ? 'text-emerald-600' : 'text-red-500'}>• 6 a 12 caracteres</li>
+                <li className={statusPass.tamanho ? 'text-emerald-600' : 'text-red-500'}>• Ao menos 8 caracteres</li>
                 <li className={statusPass.temMaiuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra maiúscula</li>
                 <li className={statusPass.temMinuscula ? 'text-emerald-600' : 'text-red-500'}>• Ao menos uma letra minúscula</li>
                 <li className={statusPass.temNumero ? 'text-emerald-600' : 'text-red-500'}>• Ao menos um número</li>
