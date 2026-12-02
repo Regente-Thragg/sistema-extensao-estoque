@@ -29,6 +29,49 @@ function temaInicialEscuro() {
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+function IconeBolsaCompras() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      className="w-5 h-5 shrink-0"
+      aria-hidden="true"
+    >
+      {/* Alça cinza */}
+      <path
+        d="M8.5 8V6.5a3.5 3.5 0 0 1 7 0V8"
+        fill="none"
+        stroke="#9CA3AF"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      {/* Corpo da bolsa preta */}
+      <rect
+        x="4"
+        y="7.5"
+        width="16"
+        height="13.5"
+        rx="2.5"
+        fill="#111827"
+        stroke="#4B5563"
+        strokeWidth="1.2"
+      />
+      {/* Cifrão central */}
+      <text
+        x="12"
+        y="17.5"
+        textAnchor="middle"
+        fill="#F9FAFB"
+        fontSize="10"
+        fontWeight="700"
+        fontFamily="system-ui, -apple-system, sans-serif"
+      >
+        $
+      </text>
+    </svg>
+  );
+}
+
 export default function App() {
   const [telaAtiva, setTelaAtiva] = useState('dashboard');
   const [sidebarAberta, setSidebarAberta] = useState(false);
@@ -309,7 +352,7 @@ export default function App() {
 
           <nav className="space-y-2">
             <button onClick={() => { setTelaAtiva('dashboard'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'dashboard')}><span>📊</span> Dashboard</button>
-            <button onClick={() => { setTelaAtiva('produtos'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'produtos')}><span>🍎</span> Itens e Estoque</button>
+            <button onClick={() => { setTelaAtiva('produtos'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'produtos')}><IconeBolsaCompras /> Itens e Estoque</button>
             <button onClick={() => { setTelaAtiva('relatorios'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'relatorios')}><span>📈</span> Relatórios</button>
             <button onClick={() => { setTelaAtiva('historico'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'historico')}><span>🔔</span> Histórico Geral</button>
             <button onClick={() => { setTelaAtiva('ajuda'); setSidebarAberta(false); }} className={classeBotaoMenu(telaAtiva === 'ajuda')}><span>❓</span> Ajuda</button>
