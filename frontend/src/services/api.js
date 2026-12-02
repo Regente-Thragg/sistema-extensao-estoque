@@ -5,7 +5,9 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publisha
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-const API_URL = 'https://sistema-extensao-estoque.onrender.com/api';
+// Para testar com o backend local, crie frontend/.env.local com:
+//   VITE_API_URL=http://localhost:3001/api
+const API_URL = import.meta.env.VITE_API_URL || 'https://sistema-extensao-estoque.onrender.com/api';
 
 // ---------------------------------------------------------------------------
 // Foto de perfil: NUNCA guardar a imagem dentro do user_metadata.
