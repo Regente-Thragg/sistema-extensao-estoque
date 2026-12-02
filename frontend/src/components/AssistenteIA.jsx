@@ -37,6 +37,164 @@ const GEMINI_URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 const MODELO_PRINCIPAL = import.meta.env.VITE_GEMINI_MODEL || 'gemini-flash-latest';
 const MODELOS_RESERVA = ['gemini-3.1-flash-lite'];
 
+// ---- Anexos -----------------------------------------------------------------
+// O Gemini só aceita imagem, PDF, áudio, vídeo e texto. Arquivos como .tex chegam
+// do navegador SEM tipo (vira "application/octet-stream"), por isso o tipo é
+// deduzido também pela extensão e arquivos de texto são enviados como TEXTO.
+const EXTENSOES_TEXTO = ['txt', 'tex', 'md', 'csv', 'tsv', 'json', 'xml', 'html', 'log'];
+const MIME_POR_EXTENSAO = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif'
+};
+const LIMITE_ANEXO_TEXTO = 200 * 1024;        // 200 KB
+const LIMITE_ANEXO_BINARIO = 10 * 1024 * 1024; // 10 MB
+
+function classificarAnexo(nome, tipoDoNavegador) {
+  const extensao = (String(nome).split('.').pop() || '').toLowerCase();
+  const mime = tipoDoNavegador || MIME_POR_EXTENSAO[extensao] || '';
+  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || EXTENSOES_TEXTO.includes(extensao)) {
+    return { categoria: 'texto', mime: 'text/plain', extensao };
+  }
+  if (mime.startsWith('image/') || mime === 'application/pdf') {
+    return { categoria: 'midia', mime, extensao };
+  }
+  return { categoria: 'nao_suportado', mime, extensao };
+}
+
+// ---- Reconhecimento de voz --------------------------------------------------
+// OBS.: o microfone usa o reconhecimento de voz do NAVEGADOR (Web Speech API),
+// não o Gemini. Por padrão ele encerra no primeiro respiro (cerca de 1 s de
+// silêncio). Aqui ele fica em modo contínuo e só para sozinho depois de 5 s sem fala.
+const VOZ_SILENCIO_MS = 5000;         // para 5 s depois que o usuário para de falar
+const VOZ_ESPERA_INICIAL_MS = 8000;   // se ninguém falar nada, desiste após 8 s
+const VOZ_DURACAO_MAXIMA_MS = 120000; // trava de segurança: no máximo 2 minutos
+
+// Junta os resultados parciais. No Chrome do Android cada resultado às vezes
+// repete o anterior acumulado ("abrir", "abrir estoque"); isso evita duplicar.
+function montarTranscricao(resultados) {
+  const partes = Array.from(resultados).map(r => (r[0]?.transcript || '').trim()).filter(Boolean);
+  const texto = [];
+  for (const parte of partes) {
+    const ultimo = texto[texto.length - 1];
+    if (ultimo && parte.startsWith(ultimo)) texto[texto.length - 1] = parte;
+    else texto.push(parte);
+  }
+  return texto.join(' ');
+}
+
+function criarControleVoz({ aoTexto, aoMudarEstado, aoErro }) {
+  let reconhecimento = null;
+  let gravando = false;
+  let timerSilencio = null;
+  let timerMaximo = null;
+  let textoBase = '';   // o que já estava digitado + sessões anteriores
+  let ultimoTexto = '';
+
+  const classe = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  function armarSilencio(ms) {
+    clearTimeout(timerSilencio);
+    timerSilencio = setTimeout(parar, ms);
+  }
+
+  function parar() {
+    gravando = false;
+    clearTimeout(timerSilencio);
+    clearTimeout(timerMaximo);
+    try { reconhecimento?.stop(); } catch (_) {}
+    aoMudarEstado(false);
+  }
+
+  function abortar() {
+    gravando = false;
+    clearTimeout(timerSilencio);
+    clearTimeout(timerMaximo);
+    try { reconhecimento?.abort(); } catch (_) {}
+  }
+
+  function iniciarSessao() {
+    const Reconhecimento = classe();
+    const r = new Reconhecimento();
+    r.lang = 'pt-BR';
+    r.continuous = true;      // não encerra no primeiro respiro
+    r.interimResults = true;  // mostra o texto enquanto a pessoa fala
+    r.maxAlternatives = 1;
+
+    r.onstart = () => aoMudarEstado(true);
+
+    r.onresult = (event) => {
+      if (reconhecimento !== r) return;
+      if (gravando) armarSilencio(VOZ_SILENCIO_MS); // a pessoa falou: reinicia a contagem de 5 s
+      ultimoTexto = [textoBase, montarTranscricao(event.results)].filter(Boolean).join(' ');
+      aoTexto(ultimoTexto);
+    };
+
+    r.onerror = (event) => {
+      if (reconhecimento !== r) return;
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        parar();
+        aoErro('Não consegui acessar o microfone. Permita o uso do microfone no navegador e tente de novo.');
+      } else if (event.error === 'audio-capture') {
+        parar();
+        aoErro('Não encontrei um microfone neste aparelho.');
+      } else if (event.error === 'network') {
+        parar();
+        aoErro('O reconhecimento de voz precisa de internet. Verifique a conexão e tente de novo.');
+      }
+      // "no-speech" e "aborted": o onend decide se reinicia
+    };
+
+    r.onend = () => {
+      if (reconhecimento !== r) return; // sessão antiga
+      if (gravando) {
+        // O navegador encerrou antes dos 5 s: continua de onde parou
+        textoBase = ultimoTexto;
+        setTimeout(() => { if (gravando) iniciarSessao(); }, 250);
+      } else {
+        aoMudarEstado(false);
+      }
+    };
+
+    reconhecimento = r;
+    try { r.start(); } catch (_) {}
+  }
+
+  return {
+    // Toque no microfone: começa a ouvir; tocar de novo para
+    alternar(textoInicial = '') {
+      if (gravando) { parar(); return; }
+      if (!classe()) {
+        aoErro('Seu navegador não suporta reconhecimento de voz. Tente o Google Chrome.');
+        return;
+      }
+      gravando = true;
+      textoBase = String(textoInicial || '').trim();
+      ultimoTexto = textoBase;
+      armarSilencio(VOZ_ESPERA_INICIAL_MS);
+      timerMaximo = setTimeout(parar, VOZ_DURACAO_MAXIMA_MS);
+      iniciarSessao();
+    },
+    parar,
+    abortar
+  };
+}
+
+function lerArquivo(arquivo, modo, codificacao = 'UTF-8') {
+  return new Promise((resolve, reject) => {
+    const leitor = new FileReader();
+    leitor.onload = () => resolve(leitor.result);
+    leitor.onerror = () => reject(leitor.error || new Error('Falha ao ler o arquivo.'));
+    if (modo === 'texto') leitor.readAsText(arquivo, codificacao);
+    else leitor.readAsDataURL(arquivo);
+  });
+}
+
 // Definição das ferramentas (Function Declarations) nativas do Gemini
 const declarations = [
   {
@@ -49,7 +207,9 @@ const declarations = [
         categoria: { type: "STRING", description: "Categoria do produto (ex: Alimentos, Limpeza, Bebidas)" },
         qtd: { type: "NUMBER", description: "Quantidade em unidades" },
         preco: { type: "NUMBER", description: "Preço unitário em reais" },
-        validade: { type: "STRING", description: "Data de validade no formato YYYY-MM-DD (opcional)" }
+        validade: { type: "STRING", description: "Data de validade no formato YYYY-MM-DD (opcional)" },
+        peso: { type: "NUMBER", description: "Peso ou volume da embalagem, só o número (ex: 5 para 'Arroz 5kg'). Opcional." },
+        unidade: { type: "STRING", enum: ["mg", "g", "kg", "ml", "L"], description: "Unidade do peso/volume. Obrigatória se informar peso." }
       },
       required: ["nome", "categoria", "qtd", "preco"]
     }
@@ -81,7 +241,7 @@ const declarations = [
   },
   {
     name: "editarProduto",
-    description: "Edita os dados de um produto existente (nome, categoria, preço, validade).",
+    description: "Edita os dados de um produto existente (nome, categoria, preço, validade, peso/volume).",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -89,7 +249,9 @@ const declarations = [
         novoNome: { type: "STRING", description: "Novo nome (opcional)" },
         categoria: { type: "STRING", description: "Nova categoria (opcional)" },
         preco: { type: "NUMBER", description: "Novo preço (opcional)" },
-        validade: { type: "STRING", description: "Nova validade YYYY-MM-DD (opcional)" }
+        validade: { type: "STRING", description: "Nova validade YYYY-MM-DD (opcional)" },
+        peso: { type: "NUMBER", description: "Novo peso ou volume da embalagem, só o número (opcional)" },
+        unidade: { type: "STRING", enum: ["mg", "g", "kg", "ml", "L"], description: "Unidade do peso/volume (opcional)" }
       },
       required: ["nomeOuId"]
     }
@@ -156,6 +318,16 @@ export default function AssistenteIA({
   const [entradaTexto, setEntradaTexto] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [ouvindo, setOuvindo] = useState(false);
+  const controleVozRef = useRef(null);
+  if (!controleVozRef.current) {
+    controleVozRef.current = criarControleVoz({
+      aoTexto: setEntradaTexto,
+      aoMudarEstado: setOuvindo,
+      aoErro: (texto) => setMensagens(prev => [...prev, { remetente: 'ia', texto }])
+    });
+  }
+  // Fecha o microfone se o assistente for desmontado
+  useEffect(() => () => controleVozRef.current?.abortar(), []);
   const [arquivoAnexado, setArquivoAnexado] = useState(null);
 
   // Histórico de conversa estruturado para a API do Gemini (suporta memória multi-turn)
@@ -176,32 +348,42 @@ export default function AssistenteIA({
     mensagensFimRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [mensagens]);
 
-  const iniciarOuvido = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert('Seu navegador não suporta reconhecimento de voz.');
+  const iniciarOuvido = () => controleVozRef.current.alternar(entradaTexto);
+
+  const avisarNoChat = (texto) => setMensagens(prev => [...prev, { remetente: 'ia', texto }]);
+
+  const handleAnexarArquivo = async (e) => {
+    const arquivo = e.target.files[0];
+    e.target.value = ''; // permite escolher o mesmo arquivo outra vez
+    if (!arquivo) return;
+
+    const { categoria, mime, extensao } = classificarAnexo(arquivo.name, arquivo.type);
+
+    if (categoria === 'nao_suportado') {
+      avisarNoChat(`Não consigo ler arquivos ".${extensao || 'desconhecido'}". Envie uma imagem (JPG, PNG, WebP), um PDF ou um arquivo de texto (TXT, CSV, TEX, MD, JSON).`);
       return;
     }
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'pt-BR';
-    recognition.onstart = () => setOuvindo(true);
-    recognition.onresult = (event) => {
-      setEntradaTexto(event.results[0][0].transcript);
-      setOuvindo(false);
-    };
-    recognition.onerror = () => setOuvindo(false);
-    recognition.onend = () => setOuvindo(false);
-    recognition.start();
-  };
+    if (arquivo.size > (categoria === 'texto' ? LIMITE_ANEXO_TEXTO : LIMITE_ANEXO_BINARIO)) {
+      avisarNoChat(categoria === 'texto'
+        ? 'Esse arquivo de texto é grande demais (máximo de 200 KB).'
+        : 'Esse arquivo é grande demais (máximo de 10 MB).');
+      return;
+    }
 
-  const handleAnexarArquivo = (e) => {
-    const arquivo = e.target.files[0];
-    if (arquivo) {
-      const leitor = new FileReader();
-      leitor.onloadend = () => {
-        setArquivoAnexado({ nome: arquivo.name, tipo: arquivo.type, dados: leitor.result });
-      };
-      leitor.readAsDataURL(arquivo);
+    try {
+      if (categoria === 'texto') {
+        let texto = await lerArquivo(arquivo, 'texto', 'UTF-8');
+        // Arquivos salvos em Windows antigo (ANSI) saem com "�"; tenta de novo
+        if (texto.includes('\uFFFD')) texto = await lerArquivo(arquivo, 'texto', 'windows-1252');
+        setArquivoAnexado({ nome: arquivo.name, tipo: 'texto', texto });
+      } else {
+        const dataUrl = await lerArquivo(arquivo, 'dataurl');
+        // Garante o tipo correto no cabeçalho (o navegador pode ter gravado octet-stream)
+        setArquivoAnexado({ nome: arquivo.name, tipo: mime, dados: `data:${mime};base64,${dataUrl.split(',')[1]}` });
+      }
+    } catch (erro) {
+      console.error('Erro ao ler anexo:', erro);
+      avisarNoChat('Não consegui ler esse arquivo. Tente novamente.');
     }
   };
 
@@ -214,7 +396,9 @@ export default function AssistenteIA({
           categoria: args.categoria || 'Alimentos',
           qtd: Number(args.qtd) || 1,
           preco: Number(args.preco) || 0,
-          validade: args.validade || null
+          validade: args.validade || null,
+          peso: args.peso ? Number(args.peso) : null,
+          unidade: args.peso && args.unidade ? args.unidade : null
         });
         if (res?.erro) return { status: 'erro', mensagem: res.erro };
         return { status: 'sucesso', resultado: `Produto "${args.nome}" cadastrado com sucesso!` };
@@ -243,7 +427,9 @@ export default function AssistenteIA({
           nome: args.novoNome || p.nome,
           categoria: args.categoria || p.categoria,
           preco: args.preco !== undefined ? Number(args.preco) : p.preco,
-          validade: args.validade || p.validade
+          validade: args.validade || p.validade,
+          peso: args.peso !== undefined ? Number(args.peso) : (p.peso ?? null),
+          unidade: args.unidade || p.unidade || null
         };
         const res = await acoesApp.onEditarProduto(p.id, dadosAtualizados);
         if (res?.erro) return { status: 'erro', mensagem: res.erro };
@@ -289,6 +475,7 @@ export default function AssistenteIA({
 
   const enviarMensagem = async (e, textoCustomizado = null, acaoConfirmada = null) => {
     if (e) e.preventDefault();
+    controleVozRef.current?.parar(); // se o microfone ainda estiver aberto, fecha
     const textoAtual = textoCustomizado || entradaTexto;
     if (!textoAtual.trim() && !arquivoAnexado && !acaoConfirmada) return;
 
@@ -316,14 +503,18 @@ export default function AssistenteIA({
       const promptInstrucao = `Você é o assistente inteligente do sistema "GestãoFácil". 
 Estado atual do app: ${JSON.stringify(contextoAtual)}.
 Responda de forma prestativa, educada e concisa em português do Brasil. 
-Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para realizar alterações, cadastros, consultas, navegação ou ajustes. Nunca tente fazer login, logout ou excluir contas de usuário.`;
+Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para realizar alterações, cadastros, consultas, navegação ou ajustes. Nunca tente fazer login, logout ou excluir contas de usuário.
+Quando o usuário enviar uma lista (texto, imagem ou PDF) com vários produtos, chame cadastrarProduto UMA VEZ PARA CADA item da lista, todas na mesma resposta.
+Se o nome do produto trouxer peso ou volume (ex.: "Arroz 5kg", "Leite 1L"), informe peso e unidade separados.
+Converta datas DD/MM/AAAA para AAAA-MM-DD e preços como "R$ 7,79" ou "R9,99" para número (7.79 / 9.99). Para a categoria, use exatamente o nome de uma categoria já existente quando houver correspondência (ignorando maiúsculas/minúsculas).`;
 
       // Monta as partes da mensagem do usuário
-      const partesUsuario = [{ text: textoAtual || (acaoConfirmada ? "Executar ação confirmada." : "Analisar imagem.") }];
-      if (anexoAtual) {
-        const [cabecalho, dadosBase64] = anexoAtual.dados.split(',');
-        const mimeType = cabecalho.match(/:(.*?);/)?.[1] || 'image/jpeg';
-        partesUsuario.push({ inline_data: { mime_type: mimeType, data: dadosBase64 } });
+      const partesUsuario = [{ text: textoAtual || (acaoConfirmada ? "Executar ação confirmada." : "Analise o arquivo anexado.") }];
+      if (anexoAtual?.tipo === 'texto') {
+        // Arquivo de texto vai como texto puro (o Gemini não aceita octet-stream)
+        partesUsuario.push({ text: `Conteúdo do arquivo "${anexoAtual.nome}":\n\n${anexoAtual.texto}` });
+      } else if (anexoAtual) {
+        partesUsuario.push({ inline_data: { mime_type: anexoAtual.tipo, data: anexoAtual.dados.split(',')[1] } });
       }
 
       // Adiciona ao histórico do Gemini
@@ -354,38 +545,41 @@ Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para
       const candidato = dados.candidates?.[0];
       const partesModelo = candidato?.content?.parts || [];
 
-      // Verifica se o Gemini chamou alguma função (Function Calling)
-      const chamadaFuncao = partesModelo.find(p => p.functionCall);
+      // Verifica se o Gemini chamou funções (ele pode chamar VÁRIAS de uma vez,
+      // por exemplo ao cadastrar uma lista de produtos)
+      const chamadas = partesModelo.filter(p => p.functionCall);
 
-      if (chamadaFuncao) {
-        const { name, args } = chamadaFuncao.functionCall;
-        
+      if (chamadas.length > 0) {
         // Adiciona a intenção da IA no histórico
         historicoGeminiRef.current.push({ role: 'model', parts: partesModelo });
 
-        // Executa a função localmente
-        const resultadoExecucao = await executarFuncaoLocal(name, args);
+        // Executa TODAS as funções, uma de cada vez (evita corrida ao gravar no banco)
+        const resultados = [];
+        const respostasFuncao = [];
+        let botaoConfirmacaoExclusao = null;
+        let textoConfirmacao = '';
+
+        for (const { functionCall } of chamadas) {
+          const resultado = await executarFuncaoLocal(functionCall.name, functionCall.args || {});
+          resultados.push(resultado);
+          respostasFuncao.push({ functionResponse: { name: functionCall.name, response: resultado } });
+          if (resultado.status === 'aguardando_confirmacao') {
+            textoConfirmacao = resultado.mensagem;
+            botaoConfirmacaoExclusao = { produtoId: resultado.produtoId, produtoNome: resultado.produtoNome };
+          }
+        }
+
+        // A API exige uma resposta para CADA chamada feita pela IA
+        historicoGeminiRef.current.push({ role: 'function', parts: respostasFuncao });
 
         let respostaTextoFinal = "";
-        let botaoConfirmacaoExclusao = null;
 
-        if (resultadoExecucao.status === 'aguardando_confirmacao') {
-          respostaTextoFinal = resultadoExecucao.mensagem;
-          botaoConfirmacaoExclusao = {
-            produtoId: resultadoExecucao.produtoId,
-            produtoNome: resultadoExecucao.produtoNome
-          };
+        if (botaoConfirmacaoExclusao && chamadas.length === 1) {
+          // Só pede a confirmação no chat, sem segunda chamada à IA
+          respostaTextoFinal = textoConfirmacao;
+          historicoGeminiRef.current.push({ role: 'model', parts: [{ text: respostaTextoFinal }] });
         } else {
-          // Devolve o resultado da execução para a IA gerar a resposta final ao usuário
-          historicoGeminiRef.current.push({
-            role: 'function',
-            parts: [{
-              functionResponse: {
-                name: name,
-                response: resultadoExecucao
-              }
-            }]
-          });
+          const resumoLocal = resultados.map(r => r.resultado || r.mensagem).filter(Boolean).join('\n');
 
           // Segunda chamada para a IA formular a resposta final baseada no sucesso/erro
           const respFinal = await fetch(`${GEMINI_URL_BASE}/${MODELO_PRINCIPAL}:generateContent`, {
@@ -397,11 +591,15 @@ Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para
               tools: [{ function_declarations: declarations }]
             })
           });
-          const dadosFinal = await respFinal.json();
-          const partesFinal = dadosFinal.candidates?.[0]?.content?.parts || [];
-          respostaTextoFinal = partesFinal.map(p => p.text).filter(Boolean).join('') || resultadoExecucao.resultado;
-          
-          historicoGeminiRef.current.push({ role: 'model', parts: partesFinal });
+          const dadosFinal = await respFinal.json().catch(() => ({}));
+          const partesTexto = (dadosFinal.candidates?.[0]?.content?.parts || []).filter(p => p.text);
+          // Se a IA falhar aqui, o usuário ainda vê o que foi feito de fato
+          respostaTextoFinal = partesTexto.map(p => p.text).join('') || resumoLocal || 'Concluído.';
+
+          historicoGeminiRef.current.push({
+            role: 'model',
+            parts: partesTexto.length ? partesTexto : [{ text: respostaTextoFinal }]
+          });
         }
 
         setMensagens(prev => [...prev, { remetente: 'ia', texto: respostaTextoFinal, confirmacaoExclusao: botaoConfirmacaoExclusao }]);
@@ -469,7 +667,9 @@ Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para
                 }`}>
                   {msg.anexo && (
                     <div className="mb-2">
-                      <img src={msg.anexo.dados} alt="Anexo" className="max-h-32 rounded-lg object-cover" />
+                      {msg.anexo.tipo?.startsWith('image/')
+                        ? <img src={msg.anexo.dados} alt="Anexo" className="max-h-32 rounded-lg object-cover" />
+                        : <span className="text-xs opacity-90">📎 {msg.anexo.nome}</span>}
                     </div>
                   )}
                   <p>{msg.texto}</p>
@@ -513,21 +713,21 @@ Utilize as ferramentas (functions) disponíveis sempre que o usuário pedir para
               type="button"
               onClick={iniciarOuvido}
               className={`p-2 rounded-xl transition ${ouvindo ? 'bg-red-500 text-white animate-pulse' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'}`}
-              title="Falar com o assistente (Áudio)"
+              title="Falar com o assistente (toque de novo para parar)"
             >
               🎤
             </button>
 
-            <label className="p-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer transition" title="Anexar Imagem ou Arquivo">
+            <label className="p-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer transition" title="Anexar imagem, PDF ou arquivo de texto">
               📎
-              <input type="file" accept="image/*" onChange={handleAnexarArquivo} className="hidden" />
+              <input type="file" accept="image/*,application/pdf,text/*,.pdf,.txt,.tex,.csv,.tsv,.md,.json,.xml" onChange={handleAnexarArquivo} className="hidden" />
             </label>
 
             <input
               type="text"
               value={entradaTexto}
               onChange={(e) => setEntradaTexto(e.target.value)}
-              placeholder={ouvindo ? "Ouvindo sua voz..." : "Digite ou fale com a IA..."}
+              placeholder={ouvindo ? "Ouvindo... (toque no 🎤 para parar)" : "Digite ou fale com a IA..."}
               className="flex-1 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
 

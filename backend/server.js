@@ -1,3 +1,11 @@
+// Uso local: carrega o arquivo backend/.env (no Render as variáveis vêm do painel,
+// então se o arquivo não existir nada acontece).
+try {
+  require('dotenv').config();
+} catch (_) {
+  try { process.loadEnvFile(); } catch (_) {}
+}
+
 const express = require('express');
 const cors = require('cors');
 const { Pool } = require('pg');
@@ -22,6 +30,11 @@ const pool = new Pool({
   port: Number(process.env.DB_PORT) || 5432,
   ssl: { rejectUnauthorized: false }
 });
+
+// Sem este ouvinte, uma conexão ociosa derrubada pelo banco (ex.: ao trocar a senha)
+// gera um erro não tratado e o servidor inteiro cai.
+pool.on('error', (err) => console.error('Erro em conexão ociosa do banco:', err.message));
+process.on('unhandledRejection', (err) => console.error('Promessa rejeitada sem tratamento:', err));
 
 // URL e chave "publishable" do Supabase são públicas (já ficam no front-end)
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://baukinwjwktzcsmpvcka.supabase.co').replace(/\/$/, '');
@@ -86,6 +99,11 @@ class ErroHttp extends Error {
 function responderErro(res, err, mensagemPadrao, contexto) {
   if (err instanceof ErroHttp) return res.status(err.status).json({ erro: err.message });
   if (err.code === '22P02') return res.status(404).json({ erro: 'Registro não encontrado.' }); // id inválido
+  if (err.code === '42703') { // coluna que ainda não existe no banco
+    const coluna = (err.message.match(/column "([^"]+)"/) || [])[1] || 'desconhecida';
+    console.error(`${contexto}: ${err.message}`);
+    return res.status(500).json({ erro: `O banco está desatualizado (falta a coluna "${coluna}"). Rode o script SQL de migração no Supabase.` });
+  }
   console.error(`${contexto}:`, err.message);
   res.status(500).json({ erro: mensagemPadrao });
 }
@@ -111,6 +129,14 @@ function numero(valor, padrao = null) {
   if (valor === undefined || valor === null || valor === '') return padrao;
   const n = Number(valor);
   return Number.isFinite(n) ? n : NaN;
+}
+
+// Unidades aceitas no peso/volume (mesma lista do seletor no front-end)
+const UNIDADES_VALIDAS = ['mg', 'g', 'kg', 'ml', 'L'];
+function normalizarUnidade(u) {
+  if (u === undefined || u === null) return null;
+  const t = String(u).trim();
+  return UNIDADES_VALIDAS.find(x => x.toLowerCase() === t.toLowerCase()) || null;
 }
 
 // Limpa automaticamente registros do histórico com mais de 3 meses (vale para todos)
@@ -150,6 +176,16 @@ app.post('/api/produtos', async (req, res) => {
     const quantidade = numero(qtd, 0);
     const precoUnit = numero(preco, 0);
 
+    // Peso/volume é opcional; se vier, precisa de uma unidade válida
+    const peso = numero(req.body.peso, null);
+    if (Number.isNaN(peso) || (peso !== null && peso <= 0)) {
+      return res.status(400).json({ erro: 'O peso deve ser um número maior que zero.' });
+    }
+    const unidade = peso !== null ? normalizarUnidade(req.body.unidade) : null;
+    if (peso !== null && !unidade) {
+      return res.status(400).json({ erro: `Unidade inválida. Use: ${UNIDADES_VALIDAS.join(', ')}.` });
+    }
+
     if (!nome) return res.status(400).json({ erro: 'O nome do produto é obrigatório.' });
     if (!(quantidade >= 0) || !(precoUnit >= 0)) {
       return res.status(400).json({ erro: 'Quantidade e preço devem ser números válidos.' });
@@ -157,8 +193,8 @@ app.post('/api/produtos', async (req, res) => {
 
     const novo = await transacao(async (db) => {
       const r = await db.query(
-        'INSERT INTO produtos (nome, categoria, qtd, preco, validade, usuario_email) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-        [nome, categoria, quantidade, precoUnit, validade || null, req.usuarioEmail]
+        'INSERT INTO produtos (nome, categoria, qtd, preco, validade, peso, unidade, usuario_email) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
+        [nome, categoria, quantidade, precoUnit, validade || null, peso, unidade, req.usuarioEmail]
       );
       await db.query(
         'INSERT INTO historico (tipo, produto_nome, quantidade, preco_unitario, usuario_email) VALUES ($1, $2, $3, $4, $5)',
@@ -201,6 +237,24 @@ app.put('/api/produtos/:id', async (req, res) => {
       campo('preco', p);
     }
     if (b.validade !== undefined) campo('validade', b.validade || null);
+
+    if (b.peso !== undefined) {
+      const p = numero(b.peso, null);
+      if (Number.isNaN(p) || (p !== null && p <= 0)) throw new ErroHttp(400, 'O peso deve ser um número maior que zero.');
+      if (p === null) {
+        campo('peso', null); // peso vazio limpa também a unidade
+        campo('unidade', null);
+      } else {
+        const un = normalizarUnidade(b.unidade);
+        if (!un) throw new ErroHttp(400, `Unidade inválida. Use: ${UNIDADES_VALIDAS.join(', ')}.`);
+        campo('peso', p);
+        campo('unidade', un);
+      }
+    } else if (b.unidade !== undefined) {
+      const un = normalizarUnidade(b.unidade);
+      if (!un) throw new ErroHttp(400, `Unidade inválida. Use: ${UNIDADES_VALIDAS.join(', ')}.`);
+      campo('unidade', un);
+    }
 
     if (sets.length === 0) throw new ErroHttp(400, 'Nenhum campo para atualizar.');
 
