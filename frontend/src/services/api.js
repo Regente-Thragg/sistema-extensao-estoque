@@ -133,6 +133,46 @@ function enviarParaDrive(url, payload) {
 
 const dataHoraBR = () => new Date().toLocaleString('pt-BR');
 
+// Formato ÚNICO do endereço, usado no cadastro e em Configurações
+// (antes o cadastro guardava "semNumero" e Configurações lia "sem_numero").
+export function normalizarEndereco(e = {}) {
+  const t = (v) => String(v ?? '').trim();
+  const semNumero = !!e.semNumero || !!e.sem_numero;
+  return {
+    cep: t(e.cep),
+    rua: t(e.rua),
+    numero: semNumero ? '' : t(e.numero),
+    sem_numero: semNumero,
+    bairro: t(e.bairro),
+    cidade: t(e.cidade),
+    estado: t(e.estado).toUpperCase(),
+    complemento: t(e.complemento),
+    descricao: t(e.descricao),
+  };
+}
+
+// Envia o endereço à planilha do Drive (o script atualiza a linha pelo e-mail,
+// então chamar de novo no futuro não duplica). Não precisa de usuário logado,
+// por isso funciona no momento do cadastro.
+export function enviarEnderecoParaDrive({ email, nomeCompleto, endereco }) {
+  const e = normalizarEndereco(endereco);
+  enviarParaDrive(URL_API_ENDERECOS, {
+    tipo: 'SALVAR_ENDERECO',
+    dataAtualizacao: dataHoraBR(),
+    usuario: String(email || '').trim().toLowerCase(),
+    nomeCompleto: nomeCompleto || '',
+    cep: e.cep,
+    rua: e.rua,
+    numero: e.numero,
+    semNumero: e.sem_numero,
+    bairro: e.bairro,
+    complemento: e.complemento,
+    descricao: e.descricao,
+    cidade: e.cidade,
+    estado: e.estado,
+  });
+}
+
 export async function buscarProdutos() {
   try {
     const resposta = await fetchApi(`${API_URL}/produtos`);
@@ -296,15 +336,7 @@ export async function salvarEndereco(dadosEndereco) {
     if (!user) return { erro: 'Usuário não autenticado' };
 
     const enderecoLimpo = {
-      cep: dadosEndereco.cep,
-      rua: dadosEndereco.rua,
-      numero: dadosEndereco.numero,
-      sem_numero: dadosEndereco.semNumero,
-      bairro: dadosEndereco.bairro,
-      cidade: dadosEndereco.cidade,
-      estado: dadosEndereco.estado,
-      complemento: dadosEndereco.complemento,
-      descricao: dadosEndereco.descricao,
+      ...normalizarEndereco(dadosEndereco),
       atualizado_em: new Date().toISOString()
     };
 
@@ -314,20 +346,10 @@ export async function salvarEndereco(dadosEndereco) {
     });
 
     if (error) throw error;
-    enviarParaDrive(URL_API_ENDERECOS, {
-      tipo: 'SALVAR_ENDERECO',
-      dataAtualizacao: dataHoraBR(),
-      usuario: user.email,
-      nomeCompleto: user.user_metadata?.nome_completo || '',
-      cep: enderecoLimpo.cep,
-      rua: enderecoLimpo.rua,
-      numero: enderecoLimpo.numero,
-      semNumero: !!enderecoLimpo.sem_numero,
-      bairro: enderecoLimpo.bairro,
-      complemento: enderecoLimpo.complemento,
-      descricao: enderecoLimpo.descricao,
-      cidade: enderecoLimpo.cidade,
-      estado: enderecoLimpo.estado,
+    enviarEnderecoParaDrive({
+      email: user.email,
+      nomeCompleto: user.user_metadata?.nome_completo,
+      endereco: enderecoLimpo
     });
     return { dados: enderecoLimpo };
   } catch (erro) {
