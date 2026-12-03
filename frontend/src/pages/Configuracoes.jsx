@@ -117,7 +117,7 @@ export default function Configuracoes({
             cep: endSalvo.cep || '',
             rua: endSalvo.rua || '',
             numero: endSalvo.numero || '',
-            semNumero: endSalvo.sem_numero ?? false,
+            semNumero: endSalvo.sem_numero ?? endSalvo.semNumero ?? false, // contas antigas guardaram "semNumero"
             bairro: endSalvo.bairro || '',
             cidade: endSalvo.cidade || '',
             estado: endSalvo.estado || '',

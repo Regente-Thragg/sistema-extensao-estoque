@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from '../services/api';
+import { supabase, normalizarEndereco, enviarEnderecoParaDrive } from '../services/api';
 
 // Lido uma única vez, quando o módulo carrega: o Supabase processa o link do e-mail
 // (cria uma sessão temporária) e logo depois limpa o "#access_token=..." da URL.
@@ -208,6 +208,13 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
       if (endereco.semNumero && !endereco.descricao.trim()) {
         return setErro('Como a residência não possui número, a Descrição é obrigatória para identificação.');
       }
+
+      // Endereço completo e no formato certo (é ele que vai para o Drive)
+      const end = normalizarEndereco(endereco);
+      if (end.cep.replace(/\D/g, '').length !== 8) return setErro('Informe um CEP válido, com 8 dígitos.');
+      if (!end.rua || !end.bairro || !end.cidade) return setErro('Preencha rua, bairro e cidade.');
+      if (!/^[A-Z]{2}$/.test(end.estado)) return setErro('Informe o estado com a sigla de 2 letras (ex.: MS).');
+      if (!end.sem_numero && !end.numero) return setErro('Informe o número da residência ou marque "sem número".');
     }
 
     setCarregando(true);
@@ -218,6 +225,7 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
         if (error) throw error;
         if (data.session) onLoginSucesso(data.session.user);
       } else if (modo === 'cadastro') {
+        const enderecoCadastro = normalizarEndereco(endereco);
         const { data, error } = await supabase.auth.signUp({
           email,
           password: senha,
@@ -227,11 +235,18 @@ export default function Auth({ onLoginSucesso, modoInicial = 'login', onSenhaAtu
               nome_usuario: nomeUsuario,
               data_nascimento: dataNascimento,
               cpf,
-              endereco
+              endereco: { ...enderecoCadastro, atualizado_em: new Date().toISOString() }
             }
           }
         });
         if (error) throw error;
+
+        // Conta criada: manda o endereço para a planilha do Drive já agora.
+        // (identities vazio = e-mail que já tinha conta: não sobrescreve os dados de ninguém)
+        const emailJaExistia = Array.isArray(data?.user?.identities) && data.user.identities.length === 0;
+        if (!emailJaExistia) {
+          enviarEnderecoParaDrive({ email, nomeCompleto, endereco: enderecoCadastro });
+        }
 
         // Inserir os dados na tabela pública 'perfis' recém-criada
         const usuarioCriado = data.user || data.session?.user;
