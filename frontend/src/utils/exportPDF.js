@@ -1,5 +1,5 @@
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 export const exportarParaPDF = (produtos, titulo = 'Relatório de Inventário - GestãoFácil') => {
   const doc = new jsPDF();
@@ -15,7 +15,7 @@ export const exportarParaPDF = (produtos, titulo = 'Relatório de Inventário - 
   const tableColumn = ["Nome do Produto", "Categoria", "Qtd", "Valor Unit. (R$)"];
   const tableRows = [];
 
-  produtos.forEach(item => {
+  (produtos || []).forEach(item => {
     const itemData = [
       item.nome || item.nome_produto || 'Produto',
       item.categoria || 'Geral',
@@ -26,7 +26,7 @@ export const exportarParaPDF = (produtos, titulo = 'Relatório de Inventário - 
   });
 
   // Geração da Tabela Formatada
-  doc.autoTable({
+  autoTable(doc, {
     head: [tableColumn],
     body: tableRows,
     startY: 35,
