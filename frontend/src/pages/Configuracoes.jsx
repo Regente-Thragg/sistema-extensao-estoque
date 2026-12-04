@@ -449,16 +449,24 @@ export default function Configuracoes({
     setErro('');
 
     try {
+      let emailUsuarioReal = perfilUsuario?.email;
+      if (!emailUsuarioReal) {
+        const { data: userData } = await supabase.auth.getUser();
+        emailUsuarioReal = userData?.user?.email;
+      }
+      emailUsuarioReal = emailUsuarioReal || 'usuario@gestaofacil.com';
+
       const timestampAgora = new Date().getTime();
       const timestampExpiracao = timestampAgora + 24 * 60 * 60 * 1000;
 
       const novaSolicitacao = {
-        usuarioEmail: perfilUsuario?.email || 'usuario@gestaofacil.com',
+        usuarioEmail: emailUsuarioReal,
         usuarioNome: nomeCompleto || perfilUsuario?.nome_usuario || perfilUsuario?.nomeUsuario || 'Usuário GestãoFácil',
         motivo: motivoFinal,
         timestampSolicitacao: timestampAgora,
         timestampExpiracao,
-        destinoEmailDev: 'support.easymanagement@gmail.com'
+        destinoEmailDev: 'support.easymanagement@gmail.com',
+        notificarUsuarioAoConcluir: true
       };
 
       await fetch(URL_WEBHOOK_EXCLUSAO, {
@@ -474,12 +482,12 @@ export default function Configuracoes({
 
       setSolicitacaoExclusao(novaSolicitacao);
       try {
-        localStorage.setItem(`exclusao_pendente_${perfilUsuario?.email || 'anon'}`, JSON.stringify(novaSolicitacao));
+        localStorage.setItem(`exclusao_pendente_${emailUsuarioReal}`, JSON.stringify(novaSolicitacao));
       } catch {}
 
       setModalDeletar2Aberto(false);
-      setSucesso('Solicitação enviada com sucesso ao desenvolvedor! Dados vinculados serão apagados.');
-      setTimeout(() => setSucesso(''), 5000);
+      setSucesso(`Solicitação enviada! Assim que a exclusão for concluída no sistema, você receberá um e-mail de confirmação em ${emailUsuarioReal}.`);
+      setTimeout(() => setSucesso(''), 6000);
     } catch (err) {
       setErro('Erro ao enviar solicitação de exclusão.');
     } finally {
@@ -488,9 +496,10 @@ export default function Configuracoes({
   };
 
   const handleCancelarExclusao = () => {
+    const emailChave = solicitacaoExclusao?.usuarioEmail || perfilUsuario?.email || 'anon';
     setSolicitacaoExclusao(null);
     try {
-      localStorage.removeItem(`exclusao_pendente_${perfilUsuario?.email || 'anon'}`);
+      localStorage.removeItem(`exclusao_pendente_${emailChave}`);
     } catch {}
     setSucesso('Solicitação de exclusão de conta cancelada.');
     setTimeout(() => setSucesso(''), 3000);
@@ -591,8 +600,13 @@ export default function Configuracoes({
                 <div className="space-y-1">
                   <p className="text-xs font-bold text-gray-900 dark:text-white">Deletar Conta Permanentemente</p>
                   <p className="text-[11px] text-gray-600 dark:text-gray-400">
-                    A solicitação é enviada para análise técnica do desenvolvedor (support.easymanagement@gmail.com).
+                    A solicitação é enviada para análise técnica do desenvolvedor (support.easymanagement@gmail.com). Quando concluída no banco de dados, você receberá um e-mail confirmando a exclusão.
                   </p>
+                  {solicitacaoExclusao?.usuarioEmail && (
+                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      Confirmação de exclusão será enviada para: <span className="font-semibold">{solicitacaoExclusao.usuarioEmail}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-3">
@@ -889,7 +903,7 @@ export default function Configuracoes({
           <div className="bg-white dark:bg-gray-900 w-full max-w-md p-6 rounded-2xl shadow-2xl space-y-4">
             <h3 className="text-lg font-bold text-red-600">Deseja solicitar a exclusão de sua conta?</h3>
             <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-              O pedido será enviado diretamente ao e-mail do desenvolvedor (support.easymanagement@gmail.com). Um prazo de 24 horas será iniciado para análise técnica.
+              O pedido será enviado diretamente ao e-mail do desenvolvedor (support.easymanagement@gmail.com). Um prazo de 24 horas será iniciado para análise técnica e, assim que sua conta for apagada do banco de dados, você receberá um e-mail de confirmação.
             </p>
             <div className="flex justify-end gap-2 pt-3">
               <button onClick={() => setModalDeletar1Aberto(false)} className={btn('neutro', 'sm')}>Cancelar</button>

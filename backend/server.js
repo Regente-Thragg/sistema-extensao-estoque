@@ -40,6 +40,11 @@ process.on('unhandledRejection', (err) => console.error('Promessa rejeitada sem 
 const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://baukinwjwktzcsmpvcka.supabase.co').replace(/\/$/, '');
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_dm9fZ0459USH7rGlDzGE1w_8-apyI2l';
 
+// Configuração do disparo de e-mail após confirmação de exclusão da conta
+const WEBHOOK_EMAIL_URL = process.env.WEBHOOK_EMAIL_URL || 'https://script.google.com/macros/s/AKfycbzXKCU0ismLzrcGl_nXKTTtvKaG4C-jW4SHpvjIS5yMRwwdf6BbYskDfskjVqLO9huXYw/exec';
+const WEBHOOK_EXCLUSAO_SECRET = process.env.WEBHOOK_EXCLUSAO_SECRET || SUPABASE_ANON_KEY;
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'support.easymanagement@gmail.com').trim().toLowerCase();
+
 // ---------------------------------------------------------------------------
 // Autenticação: descobre QUEM está chamando a partir do token do Supabase
 // ---------------------------------------------------------------------------
@@ -80,8 +85,81 @@ async function autenticar(req, res, next) {
   }
 }
 
+// Dispara o aviso de confirmação de exclusão para o e-mail do usuário via Webhook
+async function enviarEmailConfirmacaoExclusao({ email, nome }) {
+  const payload = {
+    tipo: 'CONFIRMACAO_EXCLUSAO_CONTA',
+    usuarioEmail: email,
+    usuarioNome: nome || 'Usuário(a)',
+    remetenteSuporte: ADMIN_EMAIL,
+    dataHora: new Date().toLocaleString('pt-BR', { timeZone: 'America/Campo_Grande' })
+  };
+
+  const resposta = await fetch(WEBHOOK_EMAIL_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(12000)
+  });
+
+  if (!resposta.ok) {
+    throw new Error(`Webhook de e-mail respondeu com status ${resposta.status}`);
+  }
+}
+
 // Rota pública só para checar se o servidor está de pé
 app.get('/health', (req, res) => res.json({ ok: true }));
+
+// Webhook para disparar e-mail ao usuário quando a conta for apagada no banco
+app.post('/webhooks/conta-excluida', async (req, res) => {
+  try {
+    const segredoRecebido = String(
+      req.headers['x-webhook-secret'] ||
+      req.query.secret ||
+      ''
+    ).trim();
+
+    if (!segredoRecebido || segredoRecebido !== WEBHOOK_EXCLUSAO_SECRET) {
+      return res.status(401).json({ erro: 'Chave de autorização do webhook inválida.' });
+    }
+
+    const body = req.body || {};
+    // Suporta tanto o payload automático do Supabase (old_record) quanto chamada manual ({ email })
+    const registroAntigo = body.old_record || {};
+    const emailBruto = registroAntigo.email || body.email || body.usuarioEmail;
+    const email = emailBruto ? String(emailBruto).trim().toLowerCase() : '';
+
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ erro: 'E-mail do usuário excluído não informado ou inválido.' });
+    }
+
+    // Evita disparar e-mail de conta excluída para o próprio suporte caso ocorra algum teste
+    if (email === ADMIN_EMAIL) {
+      return res.json({ ok: true, ignorado: true, mensagem: 'Conta administrativa ignorada.' });
+    }
+
+    const meta = registroAntigo.raw_user_meta_data || {};
+    const nome = String(
+      body.nome ||
+      body.usuarioNome ||
+      meta.nome ||
+      meta.full_name ||
+      meta.name ||
+      email.split('@')[0]
+    ).trim();
+
+    await enviarEmailConfirmacaoExclusao({ email, nome });
+    console.log(`[Exclusão Confirmada] E-mail de confirmação disparado para: ${email}`);
+
+    res.json({
+      ok: true,
+      mensagem: `E-mail de confirmação de exclusão enviado para ${email}.`
+    });
+  } catch (err) {
+    console.error('Erro ao processar confirmação de exclusão de conta:', err.message);
+    res.status(502).json({ erro: 'Falha ao disparar o e-mail de confirmação para o usuário.' });
+  }
+});
 
 // Tudo em /api exige usuário logado
 app.use('/api', autenticar);
